@@ -745,9 +745,15 @@
             <p>Crie, edite e acompanhe o desempenho das provas de múltipla escolha e dissertativas.</p>
           </div>
           <div class="tela-header-acoes">
+            <button class="btn-secundario2" onclick="window.alternarGerenciarCompetencias()">Gerenciar competências</button>
             <button class="btn-secundario2" onclick="window.mostrarImportarJson()">Importar JSON</button>
             <button class="btn-primario2" onclick="window.iniciarNovaProva()">+ Nova Prova</button>
           </div>
+        </div>
+
+        <div class="card2" id="card-gerenciar-competencias" style="display:none;">
+          <div class="card2-header"><h2>Competências</h2></div>
+          <div id="gerenciar-competencias" class="add-row"></div>
         </div>
 
         <div class="card2" id="card-builder-provas" style="display:none;">
@@ -762,6 +768,7 @@
           <button class="chip-filtro" data-status="publicada" onclick="window.filtrarProvasStatus('publicada', this)">Publicada</button>
           <button class="chip-filtro" data-status="encerrada" onclick="window.filtrarProvasStatus('encerrada', this)">Encerrada</button>
         </div>
+        <div class="filtros-row" id="filtros-competencia-provas"></div>
 
         <div class="provas-layout">
           <div class="card2" style="margin-bottom:0;">
@@ -823,6 +830,7 @@
           <button class="chip-filtro" data-sit="enviou" onclick="window.filtrarAplicacaoSituacao('enviou', this)">Enviou</button>
           <button class="chip-filtro" data-sit="saiu" onclick="window.filtrarAplicacaoSituacao('saiu', this)">Saiu</button>
         </div>
+        <div class="filtros-row" id="filtros-competencia-aplicacao"></div>
 
         <div id="lista-aplicacao"></div>
       </section>
@@ -1026,8 +1034,10 @@
   let andamentoCache          = []; // docs de provas_em_andamento (mesmo id de autorizados/bloqueados)
   let cicloSelecionado        = cicloAtual();
   let filtroProvasStatus      = '';
+  let filtroProvasCompetencia = '';
   let provasGruposColapsados  = new Set();
   let filtroAplicacaoSituacao = '';
+  let filtroAplicacaoCompetencia = '';
   let aplicacaoGruposColapsados = new Set();
   let provaSelecionadaId      = null;
   let abaProvaAtiva           = 'perguntas';
@@ -1192,6 +1202,27 @@
       } catch(e) {
         console.error('[ACE Admin] Erro ao carregar avaliações de curso:', e);
         avaliacaoCursoCache = [];
+      }
+
+      // "competencias" é coleção nova (categoria opcional da prova) —
+      // mesmo tratamento de regra ainda não aplicada. Se vier vazia na
+      // primeira carga (nenhuma cadastrada ainda), semeia uma lista
+      // básica inicial, só uma vez — o usuário edita à vontade depois
+      // em "Gerenciar competências".
+      try {
+        const snapCompetencias = await getDocs(collection(db, 'competencias'));
+        competenciasCache = [];
+        snapCompetencias.forEach(d => competenciasCache.push({ id: d.id, ...d.data() }));
+        if (!competenciasCache.length) {
+          const basicas = ['Fiscal', 'Contábil', 'Atendimento ao Cliente', 'Excel / Ferramentas', 'Processos Internos'];
+          for (const nomeBasico of basicas) {
+            const ref = await addDoc(collection(db, 'competencias'), { nome: nomeBasico });
+            competenciasCache.push({ id: ref.id, nome: nomeBasico });
+          }
+        }
+      } catch(e) {
+        console.error('[ACE Admin] Erro ao carregar competências:', e);
+        competenciasCache = [];
       }
 
       renderProvas(provasCache);
@@ -1422,6 +1453,7 @@
   // PROVAS (perguntas de múltipla escolha, criadas aqui mesmo)
   let provasCache   = [];
   let provaEmEdicao = null; // null = não estamos criando/editando nenhuma agora
+  let competenciasCache = []; // { id, nome } — categoria opcional da prova, gerenciada em "Gerenciar competências"
 
   function novaPerguntaVazia() {
     return { tipo: 'multipla', enunciado: '', alternativas: ['', ''], correta: 0 };
@@ -1451,7 +1483,7 @@
 
   window.iniciarNovaProva = function() {
     const c = cicloAtual();
-    provaEmEdicao = { id: null, titulo: '', dono: '', status: 'rascunho', cicloMes: c.mes, cicloAno: c.ano, perguntas: [novaPerguntaVazia()] };
+    provaEmEdicao = { id: null, titulo: '', dono: '', status: 'rascunho', cicloMes: c.mes, cicloAno: c.ano, competenciaId: '', perguntas: [novaPerguntaVazia()] };
     renderBuilderProva();
   };
 
@@ -1465,6 +1497,7 @@
       status: provaStatusEfetivo(p),
       cicloMes: p.cicloMes || c.mes,
       cicloAno: p.cicloAno || c.ano,
+      competenciaId: p.competenciaId || '',
       perguntas: JSON.parse(JSON.stringify(p.perguntas))
     };
     renderBuilderProva();
@@ -1523,7 +1556,7 @@
     // Cai no builder normal pra revisar/editar antes de salvar — nada é
     // gravado no Firestore só por ter sido importado.
     const c = cicloAtual();
-    provaEmEdicao = { id: null, titulo: String(dados.titulo), dono: '', status: 'rascunho', cicloMes: c.mes, cicloAno: c.ano, perguntas: perguntasValidadas };
+    provaEmEdicao = { id: null, titulo: String(dados.titulo), dono: '', status: 'rascunho', cicloMes: c.mes, cicloAno: c.ano, competenciaId: '', perguntas: perguntasValidadas };
     renderBuilderProva();
   };
 
@@ -1539,6 +1572,8 @@
     if (donoEl) provaEmEdicao.dono = donoEl.value;
     const statusEl = document.getElementById('prova-status');
     if (statusEl) provaEmEdicao.status = statusEl.value;
+    const competenciaEl = document.getElementById('prova-competencia');
+    if (competenciaEl) provaEmEdicao.competenciaId = competenciaEl.value;
     const mesEl = document.getElementById('prova-ciclo-mes');
     if (mesEl) provaEmEdicao.cicloMes = parseInt(mesEl.value, 10);
     const anoEl = document.getElementById('prova-ciclo-ano');
@@ -1607,6 +1642,12 @@
         </select>
         <input type="number" id="prova-ciclo-ano" value="${provaEmEdicao.cicloAno}" style="max-width:100px;">
       </div>
+      <div class="add-row-fields">
+        <select id="prova-competencia">
+          <option value="">— Sem competência —</option>
+          ${competenciasCache.map(comp => `<option value="${comp.id}" ${provaEmEdicao.competenciaId === comp.id ? 'selected' : ''}>${escapeAttr(comp.nome)}</option>`).join('')}
+        </select>
+      </div>
       ${provaEmEdicao.perguntas.map((p, i) => `
         <div class="pergunta-builder">
           <div class="pergunta-builder-header">
@@ -1658,6 +1699,7 @@
         status: provaEmEdicao.status || 'rascunho',
         cicloMes: Number.isInteger(provaEmEdicao.cicloMes) ? provaEmEdicao.cicloMes : c.mes,
         cicloAno: Number.isInteger(provaEmEdicao.cicloAno) && provaEmEdicao.cicloAno > 2000 ? provaEmEdicao.cicloAno : c.ano,
+        competenciaId: provaEmEdicao.competenciaId || null,
         perguntas: provaEmEdicao.perguntas.map(p => {
           if (p.tipo === 'aberta') return { tipo: 'aberta', enunciado: p.enunciado.trim() };
           return {
@@ -1910,18 +1952,44 @@
     }
   }
 
+  // HTML de <optgroup> por competência pros <select class="select-prova">
+  // da página inteira (Adicionar colaborador, Trocar prova na Aplicação)
+  // — antes era uma lista só, sem organização nenhuma, juntando provas
+  // de qualquer competência numa pilha só na hora de atribuir. "Sem
+  // competência" sempre por último; a ordem das demais segue a ordem
+  // cadastrada em "Gerenciar competências".
+  function opcoesProvaAgrupadas(lista) {
+    const porCompetencia = new Map(); // competenciaId||'sem' -> { nome, provas: [] }
+    lista.forEach(p => {
+      const valida = temCompetenciaValida(p);
+      const chave = valida ? p.competenciaId : 'sem';
+      if (!porCompetencia.has(chave)) porCompetencia.set(chave, { nome: valida ? nomeCompetencia(p.competenciaId) : 'Sem competência', provas: [] });
+      porCompetencia.get(chave).provas.push(p);
+    });
+    const idxCompetencia = id => competenciasCache.findIndex(c => c.id === id);
+    const gruposOrdenados = [...porCompetencia.entries()].sort(([ka], [kb]) => {
+      if (ka === 'sem') return 1;
+      if (kb === 'sem') return -1;
+      return idxCompetencia(ka) - idxCompetencia(kb);
+    });
+    return '<option value="">— Selecione uma prova —</option>' +
+      gruposOrdenados.map(([, grupo]) => `<optgroup label="${escapeAttr(grupo.nome)}">${grupo.provas.map(p => `<option value="${p.id}">${escapeAttr(p.titulo)}</option>`).join('')}</optgroup>`).join('');
+  }
+
   function renderProvas(lista) {
     provasCache = lista;
-    // Popula todo <select class="select-prova"> da página (adicionar
-    // colaborador + cada linha de edição), preservando a prova já
-    // atribuída via o atributo data-provaid.
-    const opcoes = '<option value="">— Selecione uma prova —</option>' +
-      lista.map(p => `<option value="${p.id}">${escapeAttr(p.titulo)}</option>`).join('');
+    // Popula todo <select class="select-prova"> já existente no DOM
+    // neste momento (Adicionar colaborador + linhas de edição já
+    // renderizadas). As linhas da Aplicação são recriadas depois, em
+    // renderAplicacao(), que popula as suas por conta própria com a
+    // mesma função.
+    const opcoes = opcoesProvaAgrupadas(lista);
     document.querySelectorAll('.select-prova').forEach(sel => {
       const desejado = sel.dataset.provaid || sel.value || '';
       sel.innerHTML = opcoes;
       if ([...sel.options].some(o => o.value === desejado)) sel.value = desejado;
     });
+    renderFiltrosCompetenciaProvas();
     renderProvasFiltradasInterno();
   }
 
@@ -1932,6 +2000,105 @@
     renderProvasFiltradasInterno();
   };
 
+  window.filtrarProvasCompetencia = function(competenciaId, btn) {
+    filtroProvasCompetencia = competenciaId;
+    btn.parentElement.querySelectorAll('.chip-filtro[data-competencia]').forEach(c => c.classList.remove('ativo'));
+    btn.classList.add('ativo');
+    renderProvasFiltradasInterno();
+  };
+
+  // Chips de competência da tela Provas — refeitos sempre que
+  // competenciasCache muda (carregarDados ou depois de editar a lista em
+  // "Gerenciar competências"), já que as opções mudam dinamicamente.
+  function renderFiltrosCompetenciaProvas() {
+    const el = document.getElementById('filtros-competencia-provas');
+    if (!el) return;
+    if (!competenciasCache.length) { el.innerHTML = ''; return; }
+    const ativa = v => v === filtroProvasCompetencia ? ' ativo' : '';
+    el.innerHTML = `<button class="chip-filtro${ativa('')}" data-competencia="" onclick="window.filtrarProvasCompetencia('', this)">Todas as competências</button>` +
+      competenciasCache.map(comp => `<button class="chip-filtro${ativa(comp.id)}" data-competencia="${comp.id}" onclick="window.filtrarProvasCompetencia('${comp.id}', this)">${escapeAttr(comp.nome)}</button>`).join('') +
+      `<button class="chip-filtro${ativa('sem')}" data-competencia="sem" onclick="window.filtrarProvasCompetencia('sem', this)">Sem competência</button>`;
+  }
+
+  // ── Gerenciar competências — lista fixa (cadastrada pelo usuário) que
+  // categoriza as provas; é opcional em cada prova ("Sem competência" é
+  // um estado válido pra sempre). ──
+  window.alternarGerenciarCompetencias = function() {
+    const card = document.getElementById('card-gerenciar-competencias');
+    const abrindo = card.style.display !== 'block';
+    card.style.display = abrindo ? 'block' : 'none';
+    if (abrindo) renderGerenciarCompetencias();
+  };
+
+  function renderGerenciarCompetencias() {
+    const el = document.getElementById('gerenciar-competencias');
+    if (!el) return;
+    const linhas = competenciasCache.length
+      ? competenciasCache.map(comp => {
+          const emUso = provasCache.filter(p => p.competenciaId === comp.id).length;
+          return `
+          <div class="add-row-fields" style="align-items:center;">
+            <input type="text" class="input-rename-competencia" id="comp-nome-${comp.id}" value="${escapeAttr(comp.nome)}">
+            <span style="font-size:11px;color:#999;white-space:nowrap;">${emUso} prova${emUso === 1 ? '' : 's'}</span>
+            <button class="btn-edit" onclick="window.renomearCompetencia('${comp.id}')">Salvar</button>
+            <button class="btn-remove" onclick="window.removerCompetencia('${comp.id}', ${emUso})">Remover</button>
+          </div>`;
+        }).join('')
+      : '<p style="font-size:12.5px;color:#888;margin:0;">Nenhuma competência cadastrada ainda.</p>';
+    el.innerHTML = linhas + `
+      <div class="add-row-fields" style="border-top:1px solid var(--divisor);padding-top:12px;">
+        <input type="text" id="input-nova-competencia" placeholder="Nome da nova competência">
+        <button class="btn-add" onclick="window.adicionarCompetencia()">+ Adicionar</button>
+      </div>`;
+  }
+
+  window.adicionarCompetencia = async function() {
+    const input = document.getElementById('input-nova-competencia');
+    const nome = input.value.trim();
+    if (nome.length < 2) { input.focus(); alert('Dê um nome pra competência.'); return; }
+    loading(true, 'Adicionando competência...');
+    try {
+      await addDoc(collection(db, 'competencias'), { nome });
+      await carregarDados();
+      renderGerenciarCompetencias();
+    } catch(e) {
+      alert('Erro ao adicionar competência.');
+      loading(false);
+    }
+  };
+
+  window.renomearCompetencia = async function(id) {
+    const input = document.getElementById('comp-nome-' + id);
+    const nome = input.value.trim();
+    if (nome.length < 2) { input.focus(); alert('Dê um nome pra competência.'); return; }
+    loading(true, 'Salvando...');
+    try {
+      await setDoc(doc(db, 'competencias', id), { nome });
+      await carregarDados();
+      renderGerenciarCompetencias();
+    } catch(e) {
+      alert('Erro ao renomear competência.');
+      loading(false);
+    }
+  };
+
+  window.removerCompetencia = async function(id, emUso) {
+    const n = Number(emUso) || 0;
+    const aviso = n > 0
+      ? `Essa competência está em ${n} prova${n === 1 ? '' : 's'}. Remover não apaga as provas, só deixa de mostrar essa categoria nelas (ficam como "Sem competência"). Remover mesmo assim?`
+      : 'Remover essa competência?';
+    if (!confirm(aviso)) return;
+    loading(true, 'Removendo...');
+    try {
+      await deleteDoc(doc(db, 'competencias', id));
+      await carregarDados();
+      renderGerenciarCompetencias();
+    } catch(e) {
+      alert('Erro ao remover competência.');
+      loading(false);
+    }
+  };
+
   window.renderProvasFiltradas = function() { renderProvasFiltradasInterno(); };
 
   window.alternarGrupoProvas = function(chave) {
@@ -1940,13 +2107,27 @@
     renderProvasFiltradasInterno();
   };
 
+  function nomeCompetencia(competenciaId) {
+    const comp = competenciasCache.find(c => c.id === competenciaId);
+    return comp ? comp.nome : null;
+  }
+
+  // Uma prova pode ter um competenciaId "órfão" (apontando pra uma
+  // competência já removida) — conta como "sem competência" em todo
+  // lugar (agrupamento, filtros), não só quando o campo nunca foi
+  // preenchido.
+  function temCompetenciaValida(p) {
+    return !!p.competenciaId && competenciasCache.some(c => c.id === p.competenciaId);
+  }
+
   function provaLinhaHtml(p) {
     const statusLabel = { rascunho: 'Rascunho', publicada: 'Publicada', encerrada: 'Encerrada' }[provaStatusEfetivo(p)];
+    const competencia = nomeCompetencia(p.competenciaId);
     return `
       <div class="prova-linha-item ${p.id === provaSelecionadaId ? 'selecionada' : ''}" onclick="window.abrirDetalheProva('${p.id}')">
         <div>
           <div class="prova-linha-titulo">${escapeAttr(p.titulo)}</div>
-          <div class="prova-linha-sub"><span class="badge-status ${provaStatusEfetivo(p)}">${statusLabel}</span> · ${p.perguntas.length} pergunta${p.perguntas.length === 1 ? '' : 's'}${p.dono ? ' · ' + escapeAttr(p.dono) : ''}</div>
+          <div class="prova-linha-sub"><span class="badge-status ${provaStatusEfetivo(p)}">${statusLabel}</span> · ${p.perguntas.length} pergunta${p.perguntas.length === 1 ? '' : 's'}${p.dono ? ' · ' + escapeAttr(p.dono) : ''}${competencia ? ' · ' + escapeAttr(competencia) : ''}</div>
         </div>
       </div>`;
   }
@@ -1958,6 +2139,8 @@
     const busca = (document.getElementById('provas-busca')?.value || '').trim().toLowerCase();
     const lista = provasCache.filter(p => {
       if (filtroProvasStatus && provaStatusEfetivo(p) !== filtroProvasStatus) return false;
+      if (filtroProvasCompetencia === 'sem' && temCompetenciaValida(p)) return false;
+      if (filtroProvasCompetencia && filtroProvasCompetencia !== 'sem' && p.competenciaId !== filtroProvasCompetencia) return false;
       if (busca && !p.titulo.toLowerCase().includes(busca) && !(p.dono || '').toLowerCase().includes(busca)) return false;
       return true;
     });
@@ -2014,7 +2197,8 @@
     const c = cicloAtual();
     provaEmEdicao = {
       id: null, titulo: p.titulo + ' (cópia)', dono: p.dono || '', status: 'rascunho',
-      cicloMes: c.mes, cicloAno: c.ano, perguntas: JSON.parse(JSON.stringify(p.perguntas))
+      cicloMes: c.mes, cicloAno: c.ano, competenciaId: p.competenciaId || '',
+      perguntas: JSON.parse(JSON.stringify(p.perguntas))
     };
     renderBuilderProva();
     document.getElementById('card-builder-provas')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2081,6 +2265,23 @@
     renderAplicacao();
   };
 
+  window.filtrarAplicacaoCompetencia = function(competenciaId, btn) {
+    filtroAplicacaoCompetencia = competenciaId;
+    btn.parentElement.querySelectorAll('.chip-filtro[data-competencia]').forEach(c => c.classList.remove('ativo'));
+    btn.classList.add('ativo');
+    renderAplicacao();
+  };
+
+  function renderFiltrosCompetenciaAplicacao() {
+    const el = document.getElementById('filtros-competencia-aplicacao');
+    if (!el) return;
+    if (!competenciasCache.length) { el.innerHTML = ''; return; }
+    const ativa = v => v === filtroAplicacaoCompetencia ? ' ativo' : '';
+    el.innerHTML = `<button class="chip-filtro${ativa('')}" data-competencia="" onclick="window.filtrarAplicacaoCompetencia('', this)">Todas as competências</button>` +
+      competenciasCache.map(comp => `<button class="chip-filtro${ativa(comp.id)}" data-competencia="${comp.id}" onclick="window.filtrarAplicacaoCompetencia('${comp.id}', this)">${escapeAttr(comp.nome)}</button>`).join('') +
+      `<button class="chip-filtro${ativa('sem')}" data-competencia="sem" onclick="window.filtrarAplicacaoCompetencia('sem', this)">Sem competência</button>`;
+  }
+
   window.liberarTodosBloqueados = async function() {
     if (!bloqueadosCache.length) { alert('Não há ninguém bloqueado no momento.'); return; }
     if (!confirm(`Liberar todos os ${bloqueadosCache.length} colaborador(es) bloqueado(s)? Cada um poderá tentar novamente.`)) return;
@@ -2141,11 +2342,18 @@
   // depois de trocar de ciclo. "Saiu" (bloqueado) sempre aparece, em
   // qualquer ciclo, por ser um estado urgente.
   function renderAplicacao() {
+    renderFiltrosCompetenciaAplicacao();
     const busca = (document.getElementById('aplicacao-busca')?.value || '').trim().toLowerCase();
     const visiveis = autorizadosCache.filter(c => {
       if (busca && !c.nome.toLowerCase().includes(busca)) return false;
       const sit = situacaoColaborador(c);
       if (filtroAplicacaoSituacao && sit !== filtroAplicacaoSituacao) return false;
+      if (filtroAplicacaoCompetencia) {
+        const prova = c.provaId ? provasCache.find(p => p.id === c.provaId) : null;
+        const valida = prova && temCompetenciaValida(prova);
+        const competenciaId = valida ? prova.competenciaId : '';
+        if (filtroAplicacaoCompetencia === 'sem' ? valida : competenciaId !== filtroAplicacaoCompetencia) return false;
+      }
       return true;
     });
 
@@ -2193,9 +2401,9 @@
         </div>`;
     }).join('');
 
-    // Popula os <select class="select-prova"> que acabaram de entrar no DOM.
-    const opcoes = '<option value="">— Selecione uma prova —</option>' +
-      provasCache.map(p => `<option value="${p.id}">${escapeAttr(p.titulo)}</option>`).join('');
+    // Popula os <select class="select-prova"> que acabaram de entrar no
+    // DOM, agrupados por competência (mesma função usada em renderProvas).
+    const opcoes = opcoesProvaAgrupadas(provasCache);
     document.querySelectorAll('#lista-aplicacao .select-prova').forEach(sel => {
       const desejado = sel.dataset.provaid || '';
       sel.innerHTML = opcoes;
