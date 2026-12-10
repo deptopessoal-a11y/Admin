@@ -329,13 +329,14 @@
 
     .add-row { display:flex; flex-direction:column; gap:8px; padding:16px 20px; border-bottom:1px solid var(--divisor); }
     .add-row-fields { display:flex; gap:8px; }
-    .add-row input {
+    .add-row input, .add-row textarea {
       flex:1; background:#fff; border:1px solid var(--borda-input);
       border-radius:4px; color:var(--ink); font-family:'Lexend',sans-serif;
       font-size:13px; padding:10px 14px; outline:none; transition:border-color 0.2s;
     }
-    .add-row input:focus { border-color:var(--ink); }
-    .add-row input::placeholder { color:var(--cinza-claro); }
+    .add-row textarea { resize:vertical; min-height:90px; }
+    .add-row input:focus, .add-row textarea:focus { border-color:var(--ink); }
+    .add-row input::placeholder, .add-row textarea::placeholder { color:var(--cinza-claro); }
     .add-row select {
       flex:1; background:#fff; border:1px solid var(--borda-input);
       border-radius:4px; color:var(--ink); font-family:'Lexend',sans-serif;
@@ -789,12 +790,27 @@
         <div class="card2">
           <div class="card2-header"><h2>Adicionar colaborador</h2></div>
           <div class="add-row">
-            <input type="text" id="input-novo" placeholder="Nome completo do colaborador">
-            <select id="input-prova-colaborador" class="select-prova">
-              <option value="">— Selecione uma prova —</option>
-            </select>
             <div class="add-row-fields">
-              <button class="btn-add" style="width:100%" id="btn-adicionar">+ Adicionar Colaborador</button>
+              <button type="button" class="chip-filtro ativo" id="tab-add-um" onclick="window.alternarModoAdicionar('um')">Um de cada vez</button>
+              <button type="button" class="chip-filtro" id="tab-add-lote" onclick="window.alternarModoAdicionar('lote')">Colar lista</button>
+            </div>
+            <div id="add-modo-um" class="add-row" style="padding:0;">
+              <input type="text" id="input-novo" placeholder="Nome completo do colaborador">
+              <select id="input-prova-colaborador" class="select-prova">
+                <option value="">— Selecione uma prova —</option>
+              </select>
+              <div class="add-row-fields">
+                <button class="btn-add" style="width:100%" id="btn-adicionar">+ Adicionar Colaborador</button>
+              </div>
+            </div>
+            <div id="add-modo-lote" class="add-row" style="padding:0;display:none;">
+              <textarea id="input-lote-nomes" rows="5" placeholder="Cole um nome por linha, ex.:&#10;Maria Costa&#10;João Souza&#10;Ana Lima"></textarea>
+              <select id="input-prova-lote" class="select-prova">
+                <option value="">— Selecione uma prova —</option>
+              </select>
+              <div class="add-row-fields">
+                <button class="btn-add" style="width:100%" id="btn-adicionar-lote">+ Adicionar todos</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1304,6 +1320,44 @@
       await carregarDados();
     } catch(e) {
       alert('Erro ao adicionar. Tente novamente.');
+      loading(false);
+    }
+  };
+
+  window.alternarModoAdicionar = function(modo) {
+    document.getElementById('add-modo-um').style.display   = modo === 'um' ? 'flex' : 'none';
+    document.getElementById('add-modo-lote').style.display = modo === 'lote' ? 'flex' : 'none';
+    document.getElementById('tab-add-um').classList.toggle('ativo', modo === 'um');
+    document.getElementById('tab-add-lote').classList.toggle('ativo', modo === 'lote');
+  };
+
+  // ADICIONAR EM LOTE — cola vários nomes (um por linha) e atribui a
+  // mesma prova a todos de uma vez. Reaproveita a mesma gravação de
+  // adicionarColaborador (setDoc por chave(nome)): quem já existe tem a
+  // prova atualizada em vez de duplicar.
+  window.adicionarColaboradoresEmLote = async function() {
+    const textarea    = document.getElementById('input-lote-nomes');
+    const selectProva = document.getElementById('input-prova-lote');
+    const provaId = selectProva.value || null;
+    const nomes = textarea.value.split('\n').map(n => n.trim()).filter(n => n.length >= 3);
+
+    if (!nomes.length) { textarea.focus(); alert('Cole pelo menos um nome completo (uma linha por pessoa).'); return; }
+
+    loading(true, `Adicionando ${nomes.length} colaborador${nomes.length === 1 ? '' : 'es'}...`);
+    try {
+      const jaExistiam = new Set(autorizadosCache.map(c => c.id));
+      let novos = 0, atualizados = 0;
+      await Promise.all(nomes.map(async nome => {
+        const id = chave(nome);
+        if (jaExistiam.has(id)) atualizados++; else novos++;
+        await setDoc(doc(db, 'autorizados', id), { nome, provaId });
+      }));
+      textarea.value = '';
+      selectProva.value = '';
+      await carregarDados();
+      alert(`${novos} adicionado${novos === 1 ? '' : 's'}, ${atualizados} já existia${atualizados === 1 ? '' : 'm'} e ${atualizados === 1 ? 'teve' : 'tiveram'} a prova atualizada.`);
+    } catch(e) {
+      alert('Erro ao adicionar em lote. Tente novamente.');
       loading(false);
     }
   };
@@ -3053,6 +3107,7 @@
   document.getElementById('btn-entrar')   ?.addEventListener('click', () => window.fazerLogin());
   document.getElementById('btn-logout')   ?.addEventListener('click', () => window.logout());
   document.getElementById('btn-adicionar')?.addEventListener('click', () => window.adicionarColaborador());
+  document.getElementById('btn-adicionar-lote')?.addEventListener('click', () => window.adicionarColaboradoresEmLote());
   document.getElementById('btn-gerar-relatorio-grupo')?.addEventListener('click', () => window.gerarRelatorioGrupo());
   document.getElementById('btn-gerar-relatorio')?.addEventListener('click', () => window.gerarRelatorio());
 
