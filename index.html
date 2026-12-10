@@ -1318,6 +1318,17 @@
   window.salvarProvaColaborador = async function(id, nome) {
     const select  = document.getElementById('prova-' + id);
     const provaId = select.value || null;
+    const colaborador = autorizadosCache.find(c => c.id === id);
+    const sit = colaborador ? situacaoColaborador(colaborador) : 'nao';
+    // Só pede confirmação quando está sobrescrevendo a prova DO CICLO
+    // ATUAL em alguém que já iniciou/enviou ela — reatribuir a prova de
+    // um ciclo novo pra quem já concluiu a de um ciclo anterior é o
+    // fluxo normal todo mês e não deve pedir confirmação nenhuma.
+    const foraDoCiclo = colaborador && colaborador.provaId && !cicloBate(cicloDaProva(colaborador.provaId));
+    if (!foraDoCiclo && (sit === 'andamento' || sit === 'enviou')) {
+      const acao = sit === 'andamento' ? 'iniciou' : 'enviou';
+      if (!confirm(`Essa pessoa já ${acao} a prova atual. O resultado já enviado continua salvo — só muda a prova atribuída daqui pra frente. Trocar mesmo assim?`)) return;
+    }
     loading(true, 'Salvando prova...');
     try {
       await setDoc(doc(db, 'autorizados', id), { nome, provaId });
@@ -2038,7 +2049,10 @@
   function linhaAplicacaoHtml(c) {
     const sit      = situacaoColaborador(c);
     const nomeJs   = c.nome.replace(/'/g, "\\'");
-    const podeTrocar = sit === 'nao';
+    // A prova atribuída pode ser de um ciclo diferente do selecionado —
+    // nesse caso a linha ainda mostra qual era a prova, só pra contexto.
+    const provaAtual = c.provaId ? provasCache.find(p => p.id === c.provaId) : null;
+    const foraDoCiclo = !!provaAtual && !cicloBate(cicloDaProva(c.provaId)) && sit !== 'saiu';
     return `
       <tr>
         <td>
@@ -2046,14 +2060,14 @@
             <div class="item-avatar ${sit === 'saiu' ? 'blocked' : ''}">${iniciais(c.nome)}</div>
             <div>
               <div class="item-name">${escapeAttr(c.nome)}</div>
-              ${podeTrocar ? `
-                <button class="btn-edit" style="margin-top:4px;padding:2px 7px;font-size:10px;" onclick="window.alternarEdicaoProva('${c.id}')">✎ ${c.provaId ? 'Trocar' : 'Atribuir'} prova</button>
-                <div class="edit-link-row" id="edit-${c.id}" style="display:none;padding:6px 0 0;">
-                  <select id="prova-${c.id}" class="select-prova" data-provaid="${escapeAttr(c.provaId || '')}">
-                    <option value="">— Selecione uma prova —</option>
-                  </select>
-                  <button class="btn-add" onclick="window.salvarProvaColaborador('${c.id}', '${nomeJs}')">Salvar</button>
-                </div>` : ''}
+              ${foraDoCiclo ? `<div style="font-size:10.5px;color:#999;margin-top:2px;">Prova anterior: ${escapeAttr(provaAtual.titulo)}</div>` : ''}
+              <button class="btn-edit" style="margin-top:4px;padding:2px 7px;font-size:10px;" onclick="window.alternarEdicaoProva('${c.id}')">✎ ${c.provaId ? 'Trocar' : 'Atribuir'} prova</button>
+              <div class="edit-link-row" id="edit-${c.id}" style="display:none;padding:6px 0 0;">
+                <select id="prova-${c.id}" class="select-prova" data-provaid="${escapeAttr(foraDoCiclo ? '' : (c.provaId || ''))}">
+                  <option value="">— Selecione uma prova —</option>
+                </select>
+                <button class="btn-add" onclick="window.salvarProvaColaborador('${c.id}', '${nomeJs}')">Salvar</button>
+              </div>
             </div>
           </div>
         </td>
@@ -2066,31 +2080,33 @@
   }
 
   // Aplicação agrupada por prova, filtrada pelo ciclo selecionado na
-  // sidebar — mesma lógica de herança de ciclo da tela Início (decisão
-  // de arquitetura da Fase 3/4: uma linha de Aplicação herda o ciclo da
-  // prova vinculada). Sem prova atribuída e "saiu" (bloqueado) aparecem
-  // sempre, em qualquer ciclo, porque são estados urgentes.
+  // sidebar — mesma lógica de herança de ciclo da tela Início. Quem tem
+  // prova de outro ciclo (ou nenhuma) cai no grupo "Sem prova neste
+  // ciclo" em vez de sumir da tela — já foi causa de reatribuições
+  // feitas "na mão" (redigitando o nome) por não encontrar a pessoa
+  // depois de trocar de ciclo. "Saiu" (bloqueado) sempre aparece, em
+  // qualquer ciclo, por ser um estado urgente.
   function renderAplicacao() {
     const busca = (document.getElementById('aplicacao-busca')?.value || '').trim().toLowerCase();
     const visiveis = autorizadosCache.filter(c => {
       if (busca && !c.nome.toLowerCase().includes(busca)) return false;
       const sit = situacaoColaborador(c);
       if (filtroAplicacaoSituacao && sit !== filtroAplicacaoSituacao) return false;
-      if (!c.provaId) return true;
-      if (sit === 'saiu') return true;
-      return cicloBate(cicloDaProva(c.provaId));
+      return true;
     });
 
     const el = document.getElementById('lista-aplicacao');
     if (!el) return;
     if (!visiveis.length) {
-      el.innerHTML = '<div class="card2"><div class="empty-state"><div class="es-icon">👥</div>Nenhum colaborador encontrado neste ciclo.</div></div>';
+      el.innerHTML = '<div class="card2"><div class="empty-state"><div class="es-icon">👥</div>Nenhum colaborador encontrado.</div></div>';
       return;
     }
 
     const grupos = new Map(); // provaId||'' -> { prova, colaboradores: [] }
     visiveis.forEach(c => {
-      const chave = c.provaId || '';
+      const sit = situacaoColaborador(c);
+      const foraDoCiclo = !!c.provaId && sit !== 'saiu' && !cicloBate(cicloDaProva(c.provaId));
+      const chave = (!c.provaId || foraDoCiclo) ? '' : c.provaId;
       if (!grupos.has(chave)) grupos.set(chave, { prova: chave ? provasCache.find(p => p.id === chave) : null, colaboradores: [] });
       grupos.get(chave).colaboradores.push(c);
     });
@@ -2104,10 +2120,10 @@
       const chaveGrupo = chave || 'sem-prova';
       const colapsado  = aplicacaoGruposColapsados.has(chaveGrupo);
       const enviaram   = grupo.colaboradores.filter(c => situacaoColaborador(c) === 'enviou').length;
-      const tituloGrupo = grupo.prova ? escapeAttr(grupo.prova.titulo) : 'Sem prova atribuída';
+      const tituloGrupo = grupo.prova ? escapeAttr(grupo.prova.titulo) : 'Sem prova neste ciclo';
       const statusLabel = grupo.prova ? { rascunho: 'Rascunho', publicada: 'Publicada', encerrada: 'Encerrada' }[provaStatusEfetivo(grupo.prova)] : '';
       const statusBadge = grupo.prova ? `<span class="badge-status ${provaStatusEfetivo(grupo.prova)}">${statusLabel}</span>` : '';
-      const subGrupo = grupo.prova ? `${enviaram} de ${grupo.colaboradores.length} enviaram` : `${grupo.colaboradores.length} pendente${grupo.colaboradores.length === 1 ? '' : 's'}`;
+      const subGrupo = grupo.prova ? `${enviaram} de ${grupo.colaboradores.length} enviaram` : `${grupo.colaboradores.length} precisa${grupo.colaboradores.length === 1 ? '' : 'm'} de prova neste ciclo`;
       return `
         <div class="grupo-prova-card">
           <div class="grupo-cabecalho ${colapsado ? 'colapsado' : ''}" onclick="window.alternarGrupoAplicacao('${chaveGrupo}')">
