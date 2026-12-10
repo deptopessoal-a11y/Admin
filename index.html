@@ -1201,7 +1201,7 @@
   //    'saiu' (bloqueado) tem prioridade — é o estado mais urgente pro RH. ──
   function situacaoColaborador(c) {
     if (bloqueadosCache.some(b => b.id === c.id)) return 'saiu';
-    if (resultadosCache.some(r => r.nome === c.nome && r.provaId === c.provaId)) return 'enviou';
+    if (resultadosCache.some(r => (r.colaboradorId ? r.colaboradorId === c.id : r.nome === c.nome) && r.provaId === c.provaId)) return 'enviou';
     if (andamentoCache.some(a => a.id === c.id)) return 'andamento';
     return 'nao';
   }
@@ -2333,13 +2333,13 @@
     }).join('') + '</div>';
   }
 
-  window.gerarRelatorioDoResultado = function(nome, enviadoEm) {
+  window.gerarRelatorioDoResultado = function(chave, enviadoEm) {
     const d = enviadoEm ? new Date(enviadoEm) : new Date();
     window.mostrarTela('relatorios');
     const selNome = document.getElementById('relatorio-colaborador');
     const selMes  = document.getElementById('relatorio-mes');
     const selAno  = document.getElementById('relatorio-ano');
-    if (selNome) selNome.value = nome;
+    if (selNome) selNome.value = chave;
     if (selMes) selMes.value = String(d.getMonth() + 1);
     if (selAno) selAno.value = String(d.getFullYear());
     window.gerarRelatorio();
@@ -2356,7 +2356,8 @@
       el.innerHTML = ordenado.map(r => {
         const data   = r.enviadoEm ? new Date(r.enviadoEm).toLocaleString('pt-BR') : 'Data desconhecida';
         const pct    = r.total ? Math.round((r.acertos / r.total) * 100) : 0;
-        const nomeJs = (r.nome || '').replace(/'/g, "\\'");
+        const nomeJs  = (r.nome || '').replace(/'/g, "\\'");
+        const chaveJs = (r.colaboradorId || r.nome || '').replace(/'/g, "\\'");
         return `
           <div class="list-item">
             <div class="item-info">
@@ -2370,7 +2371,7 @@
               ${mapaAcertosHtml(r)}
               <div style="font-weight:700;font-size:14px;color:${pct >= 70 ? 'var(--ok)' : 'var(--erro)'}">${r.acertos}/${r.total} (${pct}%)</div>
               <button class="btn-edit" onclick="window.alternarDetalheResultado('${r.id}')">▾ Detalhes</button>
-              <button class="btn-secundario2" onclick="window.gerarRelatorioDoResultado('${nomeJs}', '${r.enviadoEm || ''}')">Relatório individual</button>
+              <button class="btn-secundario2" onclick="window.gerarRelatorioDoResultado('${chaveJs}', '${r.enviadoEm || ''}')">Relatório individual</button>
               <button class="btn-remove" onclick="window.excluirResultado('${r.id}', '${nomeJs}')">Excluir</button>
             </div>
           </div>
@@ -2380,14 +2381,30 @@
       }).join('');
     }
 
-    // Popula o seletor de colaborador do gerador de relatórios
-    const nomesUnicos = [...new Set(lista.map(r => r.nome))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    // Popula o seletor de colaborador do gerador de relatórios — dedupa
+    // por colaboradorId (identidade estável) quando existir, com fallback
+    // pro nome puro em resultados antigos. Pra exibir, prefere o nome
+    // atual em "autorizados" (a fonte da verdade de hoje); só cai pro
+    // nome mais recente visto no próprio resultado quando a pessoa já
+    // não está mais em autorizados (ex.: foi removida).
+    const porChave = new Map();
+    lista.forEach(r => {
+      const chave = r.colaboradorId || r.nome;
+      const atual = porChave.get(chave);
+      if (!atual || (r.enviadoEm || '') > (atual.enviadoEm || '')) porChave.set(chave, { nome: r.nome, enviadoEm: r.enviadoEm });
+    });
+    const nomesUnicos = [...porChave.entries()]
+      .map(([chave, v]) => {
+        const autorizado = autorizadosCache.find(c => c.id === chave);
+        return { chave, nome: autorizado ? autorizado.nome : v.nome };
+      })
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
     const selRel = document.getElementById('relatorio-colaborador');
     if (selRel) {
       const atual = selRel.value;
       selRel.innerHTML = '<option value="">— Selecione um colaborador —</option>' +
-        nomesUnicos.map(n => `<option value="${escapeAttr(n)}">${escapeAttr(n)}</option>`).join('');
-      if (nomesUnicos.includes(atual)) selRel.value = atual;
+        nomesUnicos.map(n => `<option value="${escapeAttr(n.chave)}">${escapeAttr(n.nome)}</option>`).join('');
+      if (nomesUnicos.some(n => n.chave === atual)) selRel.value = atual;
     }
   }
 
@@ -2559,11 +2576,15 @@
   }
 
   // Provas/resultados de um período (mês/ano) — usado pelos dois relatórios.
-  function resultadosDoPeriodo(mes, ano, filtroNome) {
+  // filtroChave compara por colaboradorId quando existir (identidade
+  // estável — mesmo doc id de "autorizados"); resultados antigos sem
+  // esse campo ainda são filtrados pelo nome puro, pra não quebrar
+  // histórico já salvo antes dessa correção.
+  function resultadosDoPeriodo(mes, ano, filtroChave) {
     const inicio = new Date(ano, mes - 1, 1);
     const fim    = new Date(ano, mes, 1);
     return resultadosCache
-      .filter(r => !filtroNome || r.nome === filtroNome)
+      .filter(r => !filtroChave || (r.colaboradorId || r.nome) === filtroChave)
       .filter(r => { const d = new Date(r.enviadoEm); return d >= inicio && d < fim; })
       .sort((a, b) => (a.enviadoEm || '').localeCompare(b.enviadoEm || ''));
   }
@@ -2757,11 +2778,17 @@
     const fmtPct = v => v === null ? '—' : v.toFixed(0) + '%';
 
     // Ranking por colaborador: média das provas COM nota no período.
+    // Agrupa por colaboradorId (identidade estável) quando existir, com
+    // fallback pro nome puro em resultados antigos — mesmo critério de
+    // resultadosDoPeriodo/situacaoColaborador, pra não contar a mesma
+    // pessoa duas vezes se o nome foi digitado com variação ao reatribuir
+    // prova num ciclo novo.
     const porNome = {};
     doPeriodo.forEach(r => {
-      if (!porNome[r.nome]) porNome[r.nome] = { nome: r.nome, provas: 0, percentuais: [] };
-      porNome[r.nome].provas++;
-      if (r.total > 0) porNome[r.nome].percentuais.push((r.acertos / r.total) * 100);
+      const chave = r.colaboradorId || r.nome;
+      if (!porNome[chave]) porNome[chave] = { nome: r.nome, provas: 0, percentuais: [] };
+      porNome[chave].provas++;
+      if (r.total > 0) porNome[chave].percentuais.push((r.acertos / r.total) * 100);
     });
     const ranking = Object.values(porNome).map(p => ({
       ...p,
@@ -2887,12 +2914,14 @@
   let relatorioAtual = null; // { tipo, nome, mes, ano } — usado no nome do arquivo do PDF
 
   window.gerarRelatorio = function() {
-    const nome = document.getElementById('relatorio-colaborador').value;
-    const mes  = parseInt(document.getElementById('relatorio-mes').value, 10);
-    const ano  = parseInt(document.getElementById('relatorio-ano').value, 10);
-    if (!nome) { alert('Selecione um colaborador.'); return; }
+    const selNome = document.getElementById('relatorio-colaborador');
+    const chave   = selNome.value;
+    const nome    = selNome.selectedOptions[0]?.textContent || '';
+    const mes     = parseInt(document.getElementById('relatorio-mes').value, 10);
+    const ano     = parseInt(document.getElementById('relatorio-ano').value, 10);
+    if (!chave) { alert('Selecione um colaborador.'); return; }
 
-    const doPeriodo = resultadosDoPeriodo(mes, ano, nome);
+    const doPeriodo = resultadosDoPeriodo(mes, ano, chave);
     if (!doPeriodo.length) {
       alert(`Nenhum resultado de ${nome} em ${NOMES_MESES[mes - 1]}/${ano}.`);
       return;
